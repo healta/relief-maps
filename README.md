@@ -46,8 +46,16 @@ Drawn shapes: the rectangle, polygon and circle tools on the map add (or, with *
 Historical and drawn shapes follow today's coastline, and pick up whole islands lying within 10 km of them
 (the historical outlines are coarse).
 
-**Bottom left, style preview.** A small piece (up to 720 × 460 px, at full size) of a fixed sample area, redrawn on every
-change: about 0.5 s for colours, 1–2 s for lighting. It never waits for your territory. Three samples to pick from:
+**Bottom left, style preview.** A small piece (up to 720 × 460 px, at full size) of a fixed sample area, drawn by your
+graphics card (WebGL2, `app\static\gpu.js`). The server sends the sample's elevation and its shapes (land, sea, rivers,
+lakes, borders, cities and text) once; the page then redraws with the poster's own formulas in about 5–30 ms, so sliders
+update while you drag. Live without the server: everything under Terrain except elevation data and render quality, all of
+Colours, and the colours, strengths and opacities of sea, coast shading, lakes, rivers, borders, outline, neighbours,
+background, extruded edge and drop shadow. Settings that change shapes (widths, which rivers or lakes, border level, sea
+band, cities…) fetch new layers, about 0.2–1 s; the old picture stays up meanwhile. A very low sun needs elevation
+from further away and fetches it once. The GPU picture matches the server's own render to within 1–2 levels out of 255
+(checked on all three samples with many settings). Browsers without WebGL2 get the server-drawn picture instead (about
+0.5 s for colours, 1–2 s for lighting). It never waits for your territory. Three samples to pick from:
 coast and mountains (Rijeka and Kvarner, Croatia), high Alps (Jungfrau and Lake Thun) and flat land with lakes
 (Tartu and Lake Peipus, Estonia). Each uses its own heights for the flat-terrain boost and the palette span, so pick
 the one most like your territory. Page-layout settings (title, margins, aspect) don't change the sample; page width
@@ -112,8 +120,8 @@ Copernicus tiles are cached in `data\europe\dem` (full tiles, up to about 45 MB 
 
 | File | What it does |
 |---|---|
-| `app\server.py` | local web server (FastAPI): preset lists, search, outlines, the style sample, territory processing (one at a time, a newer one or Stop cancels it), full-size spots, render queue |
-| `app\static\` | the page (`index.html`, `app.js`, `app.css`); Leaflet and Leaflet-Geoman in `vendor\`; the map behind uses OpenStreetMap tiles |
+| `app\server.py` | local web server (FastAPI): preset lists, search, outlines, the style sample (as layers for the GPU, `/api/gpu/sample`, or as a picture), territory processing (one at a time, a newer one or Stop cancels it), full-size spots, render queue |
+| `app\static\` | the page (`index.html`, `app.js`, `app.css`, and `gpu.js`, the WebGL2 style preview that mirrors the server's lighting, colouring and compositing in `src\euro\poster.py`); Leaflet and Leaflet-Geoman in `vendor\`; the map behind uses OpenStreetMap tiles |
 | `src\euro\poster.py` | the engine: page layout, selection masks, sea band, rivers by flow, borders, cities, lighting and colour, tiled full render |
 | `src\euro\settings.py` | every setting (range, default, help), the palettes and the starting looks; the page builds its controls from it |
 | `src\euro\catalog.py`, `groups.py` | the preset index and the curated groups, islands and historical regions |

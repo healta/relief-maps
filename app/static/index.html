@@ -41,9 +41,9 @@
     <div id="map"></div>
     <div id="previews">
       <div id="sample-pane">
-        <div class="head"><span>Style preview <select id="sample-pick" title="The fixed sample area the preview shows; it redraws on every change"></select></span>
+        <div class="head"><span>Style preview <select id="sample-pick" title="The fixed sample area the preview shows; it redraws as you change the settings"></select></span>
           <span id="sample-meta" class="muted"></span></div>
-        <div id="sample-wrap"><img id="sample" alt=""><div id="sample-busy" class="busy"></div></div>
+        <div id="sample-wrap"><img id="sample" alt=""><canvas id="sample-canvas" hidden></canvas><div id="sample-busy" class="busy"></div></div>
       </div>
       <div id="terr-pane">
         <div class="head"><span>Your territory <span id="terr-meta" class="muted"></span></span>
@@ -58,6 +58,7 @@
 </main>
 <script src="/static/vendor/leaflet/leaflet.js"></script>
 <script src="/static/vendor/geoman/leaflet-geoman.js"></script>
+<script src="/static/gpu.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

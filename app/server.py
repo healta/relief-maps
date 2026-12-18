@@ -6,6 +6,7 @@ import base64
 import io
 import json
 import re
+import struct
 import sys
 import threading
 import time
@@ -17,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+import numpy as np  # noqa: E402
 import shapely  # noqa: E402
 import uvicorn  # noqa: E402
 from fastapi import FastAPI, Request  # noqa: E402
@@ -161,6 +163,48 @@ def _sample(body, seq):
         except Exception as e:
             status("")
             return error(e)
+
+
+@app.post("/api/gpu/sample")
+async def gpu_sample(req: Request):
+    """The style preview's raw material for the browser's GPU renderer (app/static/gpu.js): a binary blob of
+    [uint32 header length][JSON header][arrays as listed in header.sections]."""
+    body = await req.json()
+    seq = int(body.get("seq", 0))
+    _latest["sample"] = max(_latest["sample"], seq)
+    return await _run(lambda: _gpu_sample(body, seq))
+
+
+def _gpu_sample(body, seq):
+    with _sample_lock:
+        if seq < _latest["sample"]:
+            return JSONResponse({"stale": True}, status_code=409)
+        try:
+            t = time.time()
+            w, h = min(int(body.get("w", 720)), 1200), min(int(body.get("h", 460)), 800)
+            header, arrays = poster.gpu_sample(body.get("sample", "coast"), body.get("settings", {}), w, h,
+                                               body.get("have_dem"), int(body.get("min_pad", 0)), status)
+            header["seconds"] = round(time.time() - t, 2)
+            status("")
+            # "identity" keeps the gzip middleware off: tens of MB of floats on localhost are faster sent raw
+            return Response(_pack(header, arrays), media_type="application/octet-stream",
+                            headers={"Cache-Control": "no-store", "Content-Encoding": "identity"})
+        except Exception as e:
+            status("")
+            return error(e)
+
+
+def _pack(header, arrays):
+    blobs, sections, off = [], [], 0
+    for name, a in arrays:
+        b = np.ascontiguousarray(a).tobytes()
+        sections.append(dict(name=name, dtype=str(a.dtype), shape=list(a.shape), offset=off, length=len(b)))
+        blobs.append(b + b"\0" * (-len(b) % 4))
+        off += len(blobs[-1])
+    header["sections"] = sections
+    hj = json.dumps(header, ensure_ascii=True).encode()
+    hj += b" " * (-len(hj) % 4)
+    return struct.pack("<I", len(hj)) + hj + b"".join(blobs)
 
 
 # ----------------------------------------------------------------------------- the selected territory, on request

@@ -55,6 +55,7 @@ async function init() {
   initMap();
   renderSelection();
   drawSelection(true);
+  initGpu();
   refreshSample();
   pollTerritory();
   pollJobs();
@@ -465,7 +466,31 @@ function syncControls() {
 // ----------------------------------------------------------------------------- style preview: a fixed sample area
 
 let sampleSeq = Date.now(), sampleTimer = null, statusTimer = null;   // monotonic across page reloads
-function scheduleSample(delay = 250) { clearTimeout(sampleTimer); sampleTimer = setTimeout(refreshSample, delay); }
+// The style preview is drawn on the GPU (gpu.js) when the browser can: the server sends the sample's elevation and
+// shape layers, and settings in GPU.LIVE redraw at once. Otherwise the server draws it (/api/sample).
+let gpu = null, gpuKey = null, gpuFrame = 0;
+const allSettings = () => Object.assign({}, DEFAULTS, state.settings);
+
+function initGpu() {
+  try { gpu = new GPU.Renderer($("#sample-canvas")); } catch (e) { console.warn("GPU style preview off:", e); gpu = null; }
+  $("#sample-canvas").hidden = !gpu;
+  $("#sample").hidden = !!gpu;
+}
+
+function sampleSize() {
+  const wrap = $("#sample-wrap");
+  return [Math.max(200, Math.min(720, wrap.clientWidth)), Math.max(150, Math.min(460, wrap.clientHeight))];
+}
+
+function scheduleSample(delay = 250) {
+  clearTimeout(sampleTimer);
+  if (!gpu) { sampleTimer = setTimeout(serverSample, delay); return; }
+  drawSoon();
+  const [w, h] = sampleSize(), s = allSettings();
+  if (GPU.serverKey(state.sample, s, w, h) !== gpuKey || (gpu.data && gpu.derive(s).needPad))
+    sampleTimer = setTimeout(gpuFetch, gpu.data ? 150 : 0);
+}
+const refreshSample = () => { gpuKey = null; scheduleSample(0); };
 
 function note(sel, msg, kind = "info") {
   const b = $(sel);
@@ -474,17 +499,60 @@ function note(sel, msg, kind = "info") {
   b.textContent = msg || "";
 }
 
-async function refreshSample() {
-  const my = ++sampleSeq;
-  const wrap = $("#sample-wrap");
-  const w = Math.max(200, Math.min(720, wrap.clientWidth)), h = Math.max(150, Math.min(460, wrap.clientHeight));
-  note("#sample-busy", "Drawing the sample…");
+function watchStatus(my, prefix) {      // show the server's progress while a sample request runs
   clearInterval(statusTimer);
   statusTimer = setInterval(async () => {
     const s = await fetch("/api/status").then(r => r.json()).catch(() => null);
     const b = $("#sample-busy");
-    if (s && s.msg && my === sampleSeq && b.classList.contains("info") && b.style.display !== "none") b.textContent = `Drawing the sample — ${s.msg}`;
+    if (s && s.msg && my === sampleSeq && b.classList.contains("info") && b.style.display !== "none") b.textContent = `${prefix} — ${s.msg}`;
   }, 700);
+}
+
+function drawSoon() { if (!gpuFrame) gpuFrame = requestAnimationFrame(() => { gpuFrame = 0; gpuDraw(); }); }
+
+function gpuDraw() {
+  if (!gpu || !gpu.data) return;
+  try {
+    const r = gpu.render(allSettings());
+    if (r) $("#sample-meta").textContent = `drawn in ${Math.round(r.ms)} ms`;
+  } catch (e) {
+    console.error(e);
+    note("#sample-busy", "GPU drawing failed: " + e.message, "err");
+  }
+  showEx();
+}
+
+async function gpuFetch() {
+  const my = ++sampleSeq;
+  const [w, h] = sampleSize(), s = allSettings();
+  const key = GPU.serverKey(state.sample, s, w, h);
+  const msg = gpu.data && gpu.data.info.sample === SCHEMA.samples[state.sample] ? "Updating shapes" : "Loading the sample";
+  note("#sample-busy", msg + "…");
+  watchStatus(my, msg);
+  let res;
+  try {
+    res = await GPU.fetchSample({ sample: state.sample, settings: state.settings, w, h, seq: my,
+      have_dem: gpu.demKey || null, min_pad: gpu.data ? gpu.derive(s).pw : 0 });
+  } catch (e) {
+    if (my === sampleSeq) { clearInterval(statusTimer); note("#sample-busy", e.message === "Failed to fetch" ? "The server is not running (start it with start.ps1)." : e.message, "err"); }
+    return;
+  }
+  if (my !== sampleSeq || res.stale) return;
+  clearInterval(statusTimer);
+  gpu.setData(res.header, res.arrays);
+  gpuKey = key;
+  sampleInfo = res.header.info;
+  $("#sample-canvas").title = sampleInfo.sample;
+  note("#sample-busy", "");
+  gpuDraw();
+  scheduleSample();      // the settings may have moved on while this loaded
+}
+
+async function serverSample() {
+  const my = ++sampleSeq;
+  const [w, h] = sampleSize();
+  note("#sample-busy", "Drawing the sample…");
+  watchStatus(my, "Drawing the sample");
   const r = await post("/api/sample", { sample: state.sample, settings: state.settings, w, h, seq: my }).catch(() => null);
   if (my !== sampleSeq || (r && r.status === 409)) return;
   clearInterval(statusTimer);

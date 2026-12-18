@@ -908,21 +908,46 @@ COLOR_KEYS = ["palette", "palette_mode", "palette_top_m", "saturation", "brightn
               "palette_stops"]
 
 
-def terrain(ctx, s, g, use=True, progress=None):
-    """Lit, coloured terrain (linear RGB) on page-resolution grid g."""
+# elevation is read with its padding rounded up to one of these (the GPU preview uses the same, see GPU_PAD): the
+# reader's results depend a little on the area read, so equal reads keep the browser's preview equal to the server's
+PAD_BUCKETS = (256, 512, 1024)
+
+
+def pad_grid(gw, p):
+    return R.Grid(gw.x0 - p * gw.ps, gw.y1 + p * gw.ps, gw.ps, gw.w + 2 * p, gw.h + 2 * p, gw.crs)
+
+
+def terrain_grids(ctx, s, g):
+    """The grids terrain() works on. gw: g at the supersampled resolution; pw: the padding around it that the
+    shadow rays and the valley darkening reach into; ex: the effective vertical exaggeration."""
     gw = g.scaled(ctx.ss)
     ps_w = gw.ps
     ex = ctx.ex(s, ps_w)
     alt = math.radians(max(float(s["sun_alt"]) - float(s["sun_soft"]), 2.0))
     ray = ctx.stats["hmax_frame"] * 1.1 * ex / math.tan(alt) / ps_w if s["shadows"] else 0
     pw = int(min(1500, max(ray, float(s["sky_radius_km"]) * 1000 / ps_w))) + 4
-    gp = R.Grid(gw.x0 - pw * ps_w, gw.y1 + pw * ps_w, ps_w, gw.w + 2 * pw, gw.h + 2 * pw, ctx.crs)
+    return gw, ps_w, ex, pw
+
+
+def dem_padded(gw, pb, src, use=True, progress=None):
+    """Elevation on gw plus pb pixels on every side. Reads are cached by padding bucket, so a new sun height or
+    mountain height (which change the padding needed) reuses the cached read instead of reading the tiles again."""
+    gb = pad_grid(gw, pb)
+    return _demw.get((gkey(gb), src), lambda: dem.read_grid(gb, progress, src)[0], use)
+
+
+def terrain(ctx, s, g, use=True, progress=None):
+    """Lit, coloured terrain (linear RGB) on page-resolution grid g."""
+    gw, ps_w, ex, pw = terrain_grids(ctx, s, g)
+    gp = pad_grid(gw, pw)
     src = s.get("dem_source", "fabdem")
     dk = (gkey(gp), src)
     lk = (dk, tuple(str(s[k]) for k in LIGHT_KEYS), ctx.stats["ps_ref"], ctx.stats["boost"])
+    pb = next((b for b in PAD_BUCKETS if b >= pw), pw)
+    o = pb - pw
 
     def mk_light():
-        raw = _demw.get(dk, lambda: dem.read_grid(gp, progress, src)[0], use)
+        raw = dem_padded(gw, pb, src, use, progress)[o:o + gp.h, o:o + gp.w]
         sigma = float(s["smooth"]) * ctx.stats["ps_ref"] / ps_w
         h = ndimage.gaussian_filter(raw, sigma) if sigma > 0.05 else raw
         d, a = light(h, ps_w, s, ex)
@@ -968,8 +993,13 @@ def river_cov(ctx, s, g):
     return draw_lines(items, g) if items else None
 
 
-def render_window(ctx, s, wx, wy, ww, wh, use=True, progress=None):
-    """Frame pixels [wx, wx+ww) x [wy, wy+wh) as sRGB uint8."""
+LAYERS = ["sel", "neigh", "sea", "rim", "shadow", "slab_t", "slab_s", "rivers", "lakes", "border", "outline"]
+
+
+def window_layers(ctx, s, wx, wy, ww, wh, use=True):
+    """Everything render_window draws around and over the terrain, as coverage masks (0..1) on g, the window
+    [wx, wx+ww) x [wy, wy+wh) of the frame plus P pixels on each side. Missing layers are None. The masks depend
+    only on shapes and widths; compose() (and the browser's GPU style preview) apply the colours and strengths."""
     W = ctx.W
     P = pad_px(ctx, s)
     g = subgrid(ctx.frame, wx - P, wy - P, ww + 2 * P, wh + 2 * P)
@@ -977,13 +1007,15 @@ def render_window(ctx, s, wx, wy, ww, wh, use=True, progress=None):
     vk = (gkey(g), tol)
     clip = bool(s["clip_to_land"])
     land = _vec.get(("land", vk, ctx.key), lambda: cov(land_geoms(ctx.isos, ctx.lonlat, ctx.crs, tol), g), use)
+
     def mk_sel():
         a = selection_cov(ctx.parts, ctx.crs, g, tol, land, clip)
         if ctx.island_c is not None:
             a = np.maximum(a, (sample(ctx.island_c, ctx.coarse, g) > 0.5) * land)
         return a
     sel = _vec.get(("sel", vk, ctx.key), mk_sel, use)
-    neigh = land * (1 - sel) if s["neighbours"] else np.zeros_like(sel)
+    L = dict.fromkeys(LAYERS)
+    L["sel"], L["neigh"] = sel, land * (1 - sel)
 
     if s["sea"] == "band":
         k = 2.5 * ctx.coarse.ps / g.ps
@@ -992,50 +1024,31 @@ def render_window(ctx, s, wx, wy, ww, wh, use=True, progress=None):
         sea = 1 - land
     else:
         sea = np.zeros_like(land)
-
-    lakes = (_vec.get(("lakes", vk, ctx.key, s["lake_min_km2"]), lambda: cov(lakes_data(ctx, s["lake_min_km2"]), g), use)
-             if s["lakes"] else None)
-
-    rk = ("rivers", vk, ctx.key) + tuple(str(s[k]) for k in ("river_min_flow", "river_smooth", "river_edge", "river_width_min",
-                                                                "river_width_max", "river_width_curve", "river_fade"))
-    rivers = _vec.get(rk, lambda: river_cov(ctx, s, g), use) if s["rivers"] else None
-
-    rgb = terrain(ctx, s, g, use, progress)
-    land_img, n_img = rgb, rgb
-    if rivers is not None:
-        land_img = over(land_img, lin(s["river_color"]), rivers)
-        n_img = over(n_img, lin(s["river_color"]), rivers * 0.45)
-    if lakes is not None:
-        land_img = over(land_img, lin(s["lake_color"]), lakes)
-        n_img = over(n_img, lin(s["lake_color"]), lakes)
-
-    bg = lin(s["background"])
-    img = np.empty((g.h, g.w, 3), np.float32)
-    img[:] = bg
-    if float(s["drop_shadow"]) > 0:
-        off = 0.004 * W * g.ps
-        sh = sample(ctx.shadow_c, ctx.coarse, g, dx=off / 2, dy=off)
-        img *= (1 - float(s["drop_shadow"]) * sh)[..., None]
-    sea_col = lin(s["sea_color"])
-    img = over(img, sea_col, sea)
-    if float(s["coast_rim"]) > 0 and sea.any():
-        rim = ndimage.gaussian_filter(land, 0.0012 * W) * sea
-        img = over(img, sea_col ** 3, float(s["coast_rim"]) * 0.5 * rim)
+    L["sea"] = sea
+    if sea.any():
+        L["rim"] = ndimage.gaussian_filter(land, 0.0012 * W) * sea
+    off = 0.004 * W * g.ps
+    L["shadow"] = sample(ctx.shadow_c, ctx.coarse, g, dx=off / 2, dy=off)
     if float(s["slab"]) > 0:
+        # the extruded edge: n copies of the selection shifted down, each a shade lighter. Laid over an image one by
+        # one they give img * slab_t + slab colour * slab_s, so the colour can change without redrawing them.
         n = max(1, int(float(s["slab"]) / 1000 * W))
-        slab_c = lin(s["slab_color"])
+        t, u = np.ones_like(sel), np.zeros_like(sel)
         for k in np.unique(np.linspace(n, 1, min(n, 40)).astype(int))[::-1]:
             a = np.roll(sel, k, 0)
             a[:k] = 0
-            img = over(img, slab_c * (0.9 + 0.25 * (n - k) / n), a * (1 - sea))
-    if s["neighbours"]:
-        o, sat = float(s["neighbours_opacity"]), float(s["neighbours_saturation"])
-        lum = n_img @ np.array([0.2126, 0.7152, 0.0722], np.float32)
-        nimg = lum[..., None] + (n_img - lum[..., None]) * sat
-        nimg = bg * (1 - o) + nimg * o
-        img = img * (1 - sel - neigh)[..., None] + land_img * sel[..., None] + nimg * neigh[..., None]
-    else:
-        img = img * (1 - sel)[..., None] + land_img * sel[..., None]
+            a = a * (1 - sea)
+            t, u = t * (1 - a), u * (1 - a) + (0.9 + 0.25 * (n - k) / n) * a
+        L["slab_t"], L["slab_s"] = t, u
+
+    if s["lakes"]:
+        L["lakes"] = _vec.get(("lakes", vk, ctx.key, s["lake_min_km2"]), lambda: cov(lakes_data(ctx, s["lake_min_km2"]), g),
+                              use)
+    if s["rivers"]:
+        rk = ("rivers", vk, ctx.key) + tuple(str(s[k]) for k in ("river_min_flow", "river_smooth", "river_edge",
+                                                                    "river_width_min", "river_width_max",
+                                                                    "river_width_curve", "river_fade"))
+        L["rivers"] = _vec.get(rk, lambda: river_cov(ctx, s, g), use)
 
     need_b = s["borders"] != "none" and float(s["border_width"]) > 0
     if need_b or s["outline"]:
@@ -1052,14 +1065,58 @@ def render_window(ctx, s, wx, wy, ww, wh, use=True, progress=None):
                                                                          rect[2] + pad, rect[3] + pad))]
             if items:
                 b = draw_lines(items, g) * np.clip(sd - bw / 2, 0, 1)
-                if lakes is not None:        # also hide unit edges that run along a lake shore
+                if L["lakes"] is not None:        # also hide unit edges that run along a lake shore
                     r = max(1, int(round(bw * 0.75)))
-                    b *= 1 - ndimage.maximum_filter(lakes, size=2 * r + 1)
-                img = over(img, lin(s["border_color"]), b * float(s["border_opacity"]))
+                    b *= 1 - ndimage.maximum_filter(L["lakes"], size=2 * r + 1)
+                L["border"] = b
         if s["outline"]:
             ow = float(s["outline_width"]) / 1000 * W
-            img = over(img, lin(s["outline_color"]), np.clip(ow / 2 + 0.5 - np.abs(sd), 0, 1))
+            L["outline"] = np.clip(ow / 2 + 0.5 - np.abs(sd), 0, 1)
+    return g, P, L
 
+
+def compose(rgb, L, s):
+    """The map in linear RGB: background, sea, extruded edge, the terrain inside the selection (with rivers and
+    lakes), faded neighbours, borders and outline. The GPU style preview (app/static/gpu.js) mirrors this step."""
+    bg = lin(s["background"])
+    img = np.empty(rgb.shape, np.float32)
+    img[:] = bg
+    if float(s["drop_shadow"]) > 0:
+        img *= (1 - float(s["drop_shadow"]) * L["shadow"])[..., None]
+    sea_col = lin(s["sea_color"])
+    img = over(img, sea_col, L["sea"])
+    if float(s["coast_rim"]) > 0 and L["rim"] is not None:
+        img = over(img, sea_col ** 3, float(s["coast_rim"]) * 0.5 * L["rim"])
+    if L["slab_t"] is not None:
+        img = img * L["slab_t"][..., None] + lin(s["slab_color"]) * L["slab_s"][..., None]
+    land_img, n_img = rgb, rgb
+    if L["rivers"] is not None:
+        land_img = over(land_img, lin(s["river_color"]), L["rivers"])
+        n_img = over(n_img, lin(s["river_color"]), L["rivers"] * 0.45)
+    if L["lakes"] is not None:
+        land_img = over(land_img, lin(s["lake_color"]), L["lakes"])
+        n_img = over(n_img, lin(s["lake_color"]), L["lakes"])
+    sel = L["sel"]
+    if s["neighbours"]:
+        neigh = L["neigh"]
+        o, sat = float(s["neighbours_opacity"]), float(s["neighbours_saturation"])
+        lum = n_img @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+        nimg = lum[..., None] + (n_img - lum[..., None]) * sat
+        nimg = bg * (1 - o) + nimg * o
+        img = img * (1 - sel - neigh)[..., None] + land_img * sel[..., None] + nimg * neigh[..., None]
+    else:
+        img = img * (1 - sel)[..., None] + land_img * sel[..., None]
+    if L["border"] is not None:
+        img = over(img, lin(s["border_color"]), L["border"] * float(s["border_opacity"]))
+    if L["outline"] is not None:
+        img = over(img, lin(s["outline_color"]), L["outline"])
+    return img
+
+
+def render_window(ctx, s, wx, wy, ww, wh, use=True, progress=None):
+    """Frame pixels [wx, wx+ww) x [wy, wy+wh) as sRGB uint8."""
+    g, P, L = window_layers(ctx, s, wx, wy, ww, wh, use)
+    img = compose(terrain(ctx, s, g, use, progress), L, s)
     img = img[P:P + wh, P:P + ww]
     return (R.to_srgb(img) * 255 + 0.5).astype(np.uint8)
 
@@ -1256,6 +1313,64 @@ def style_sample(key, user, w, h, progress=None):
     im, inf = preview(sm["sel"], u, float(px) / ctx.W, float(py) / ctx.H, w, h, progress)
     inf["sample"] = sm["name"]
     return im, inf
+
+
+GPU_PAD = PAD_BUCKETS          # padding of the elevation sent to the browser (texture size limits the top)
+
+
+def _matte(ctx, s, x0, y0, w, h):
+    """Cities and page text over the crop as straight-alpha RGBA: drawn once on black and once on white, alpha and
+    colour come from the difference, so the browser can lay them over any map exactly as PIL would."""
+    blk, wht = Image.new("RGB", (w, h), (0, 0, 0)), Image.new("RGB", (w, h), (255, 255, 255))
+    draw_overlays(blk, ctx, s, x0, y0)
+    draw_overlays(wht, ctx, s, x0, y0)
+    b, wt = np.asarray(blk, np.float32), np.asarray(wht, np.float32)
+    a = np.clip(1 - (wt - b).mean(-1) / 255, 0, 1)
+    col = np.clip(b / np.maximum(a, 1e-6)[..., None], 0, 255)
+    return np.dstack([np.round(col), np.round(a * 255)]).astype(np.uint8)
+
+
+def gpu_sample(key, user, w, h, have_dem=None, min_pad=0, progress=None):
+    """What the browser needs to draw the style preview itself: shape layers and overlay for the crop that
+    style_sample() shows, and (unless the browser already has it) the padded elevation the terrain is lit from.
+    Returns (header, [(name, array)])."""
+    sm = SAMPLES.get(key) or SAMPLES["coast"]
+    u = {k: v for k, v in user.items() if k not in SAMPLE_FIXED}
+    s = merged(u)
+    ctx = get_ctx(sm["sel"], s, progress)
+    px, py = ctx.to_page(sm["lon"], sm["lat"])
+    w, h = min(int(w), ctx.W), min(int(h), ctx.H)
+    x0 = int(min(max(float(px) - w / 2, 0), ctx.W - w))
+    y0 = int(min(max(float(py) - h / 2, 0), ctx.H - h))
+    mx0, my0 = max(x0, ctx.fx), max(y0, ctx.fy)
+    mx1, my1 = min(x0 + w, ctx.fx + ctx.frame.w), min(y0 + h, ctx.fy + ctx.frame.h)
+    ww, wh = mx1 - mx0, my1 - my0
+    g, P, L = window_layers(ctx, s, mx0 - ctx.fx, my0 - ctx.fy, ww, wh)
+    gw, ps_w, ex, pw = terrain_grids(ctx, s, g)
+    need = max(pw, int(min_pad))
+    pb = next((b for b in GPU_PAD if b >= need), GPU_PAD[-1])
+    src = s.get("dem_source", "fabdem")
+    dem_key = json.dumps([gkey(gw), pb, src])
+    masks = np.zeros((3, wh, ww, 4), np.uint8)
+    for i, name in enumerate(LAYERS):
+        m = L[name]
+        if m is None:
+            m = np.ones((g.h, g.w), np.float32) if name == "slab_t" else np.zeros((g.h, g.w), np.float32)
+        if name == "slab_s":
+            m = m / 1.25                    # up to 1.15: scaled to fit a byte
+        masks[i // 4, ..., i % 4] = np.round(np.clip(m[P:P + wh, P:P + ww], 0, 1) * 255)
+    arrays = [("masks", masks), ("overlay", _matte(ctx, s, x0, y0, w, h))]
+    header = dict(w=w, h=h, frame=[mx0 - x0, my0 - y0, ww, wh], P=P, g=[g.w, g.h], gw=[gw.w, gw.h], ps_w=ps_w,
+                  pb=pb, dem_key=dem_key, layers=LAYERS, has={k: L[k] is not None for k in LAYERS},
+                  stats={k: ctx.stats[k] for k in ("hmax", "hmax_frame", "quantiles", "boost", "ps_ref", "relief")},
+                  info=dict(info(ctx, s), sample=sm["name"]))
+    if have_dem != dem_key:
+        big = dem_padded(gw, pb, src, True, progress)
+        header["hmax_dem"] = float(np.nanmax(big))
+        arrays.append(("dem", np.ascontiguousarray(big, np.float32)))
+    else:
+        header["dem_reused"] = True
+    return header, arrays
 
 
 def locate(sel, user, lon, lat):
