@@ -1,0 +1,17 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Downloaded data (several GB; scripts/setup_data.py fetches it, elevation tiles come on demand)
+data/
+*.part
+
+# Rendered posters and comparisons
+output/
+
+# The reference poster the style was matched to (someone else's artwork, kept locally only)
+reference/
+
+# Local Claude Code settings
+.claude/

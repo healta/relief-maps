@@ -1,0 +1,15 @@
+# Tested with Python 3.14 on Windows. rasterio and pyogrio wheels include GDAL.
+affine==3.0.1
+fastapi==0.168.3
+geopandas==1.2.1
+numba==0.68.1
+numpy==2.5.5
+pandas==3.1.2
+pillow==13.0.0
+pyogrio==0.13.0
+pyproj==3.8.0
+pyshp==3.2.0
+rasterio==1.5.2
+scipy==1.18.1
+shapely==2.2.0
+uvicorn[standard]==0.58.0

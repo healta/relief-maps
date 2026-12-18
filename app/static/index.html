@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Relief posters</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="/static/vendor/geoman/leaflet-geoman.css">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header>
+  <strong>Relief posters</strong>
+  <label>Look <select id="style-preset"></select></label>
+  <button id="btn-reset" title="All settings back to their defaults">Reset settings</button>
+  <button id="btn-save" title="Download the selection and settings as a JSON file">Save…</button>
+  <label class="btn" title="Load a saved JSON file">Load…<input type="file" id="file-load" accept=".json" hidden></label>
+  <span id="page-info" class="muted"></span>
+  <span class="spacer"></span>
+  <span id="job-info" class="muted"></span>
+  <button id="btn-generate" class="primary">Generate poster</button>
+</header>
+<main>
+  <aside id="left">
+    <div class="pad">
+      <input id="search" type="search" placeholder="Search presets: country, region, district, historical state…" autocomplete="off">
+    </div>
+    <section id="selection">
+      <div class="head"><span>Selection <span id="sel-count" class="count"></span></span>
+        <span><button id="btn-fit" title="Zoom the map to the selection">Fit</button>
+        <button id="btn-clear">Clear</button></span></div>
+      <div id="sel-list"></div>
+      <div class="draw-mode">Drawn shapes
+        <label><input type="radio" name="drawop" value="add" checked> add</label>
+        <label><input type="radio" name="drawop" value="sub"> subtract</label>
+        <span class="muted">— draw with the tools on the map</span></div>
+    </section>
+    <div id="tree"></div>
+  </aside>
+  <section id="center">
+    <div id="map"></div>
+    <div id="previews">
+      <div id="sample-pane">
+        <div class="head"><span>Style preview <select id="sample-pick" title="The fixed sample area the preview shows; it redraws on every change"></select></span>
+          <span id="sample-meta" class="muted"></span></div>
+        <div id="sample-wrap"><img id="sample" alt=""><div id="sample-busy" class="busy"></div></div>
+      </div>
+      <div id="terr-pane">
+        <div class="head"><span>Your territory <span id="terr-meta" class="muted"></span></span>
+          <span class="btns"><button id="btn-back" hidden>← Whole poster</button><button id="btn-stop" hidden>Stop</button><button id="btn-process" class="primary" title="Draw the whole poster of your selection with the current settings">Process territory</button></span></div>
+        <div id="terr-wrap"><img id="ov" alt="" title="Click to see that spot at full size"><img id="detail" alt="" hidden><div id="terr-busy" class="busy"></div></div>
+      </div>
+    </div>
+  </section>
+  <aside id="right">
+    <div id="controls"></div>
+  </aside>
+</main>
+<script src="/static/vendor/leaflet/leaflet.js"></script>
+<script src="/static/vendor/geoman/leaflet-geoman.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
